@@ -9,6 +9,8 @@
     Activity,
     Gauge,
     ChartColumn,
+    TriangleAlert,
+    Sun,
   } from 'lucide';
   import Icon from '../lib/components/Icon.svelte';
   import AnimatedNumber from '../lib/components/AnimatedNumber.svelte';
@@ -18,7 +20,8 @@
   import Explain from '../lib/components/Explain.svelte';
   import PeriodPicker, { type Period } from '../lib/components/PeriodPicker.svelte';
   import { app } from '../lib/data/app.svelte';
-  import { aggregate } from '../lib/calc/energy';
+  import { aggregate, batteryChargeSources } from '../lib/calc/energy';
+  import SegBar from '../lib/components/SegBar.svelte';
   import { addDays, dayStart, fmtDateShortWd, parseDate, rangeDays, todayIso } from '../lib/date';
   import { axis, euro, kwh, n0, n1, n2, power } from '../lib/format';
   import type { Battery, DayData } from '../lib/types';
@@ -39,6 +42,16 @@
   });
 
   const live = $derived(app.live!);
+
+  // Herkomst van de laadstroom (zon of net) voor de gekozen dag
+  const src = $derived(day ? batteryChargeSources(day) : null);
+  const srcTotal = $derived(src ? src.fromSolar + src.fromGrid : 0);
+  const gridShare = $derived(srcTotal > 0 && src ? src.fromGrid / srcTotal : 0);
+  const gridWarn = $derived(!!src && src.fromGrid >= 0.1 && gridShare >= 0.15);
+  // Nu: laden de batterijen terwijl er stroom van het net komt?
+  const batNow = $derived(live.batteries.reduce((a, b) => a + (b.w ?? 0), 0));
+  const gridNow = $derived(live.grid.w ?? 0);
+  const chargingFromGridNow = $derived(batNow > TH && gridNow > 50 ? Math.min(batNow, gridNow) : 0);
   const last30 = rangeDays(addDays(today, -29), today);
   const ytd = $derived(rangeDays(today.slice(0, 4) + '-01-01', today));
   const yAgg = $derived(aggregate(ytd.map((d) => app.totalsOn(d)).filter((t) => t != null)));
@@ -117,6 +130,7 @@
     </div>
     <Explain label="Hoe werkt het?">
       <p><b>Laden</b>: er is meer zonnestroom dan het huis gebruikt, het overschot gaat de batterij in. <b>Ontladen</b>: het huis vraagt stroom en de batterij levert die, zodat er minder van het net komt.</p>
+      <p><b>Waarom wijkt de Marstek-app soms af?</b> De Marstek-app ziet de zonnepanelen niet (daar staat "Zonne-energie 0 W"), loopt vaak een minuut achter, en "Net" in die app is wat de batterij uit het stopcontact haalt, niet wat er van het elektriciteitsnet komt. Deze site gebruikt de slimme meter (HomeWizard) voor het net, net als de HomeWizard-app.</p>
       <p><b>Bruikbaar</b> is wat er nog uit kan tot de batterij op ±{MIN_SOC}% stopt. <b>Rendement</b>: hoeveel van de geladen stroom er weer uit komt (een paar procent gaat verloren als warmte). <b>Cycli</b>: hoe vaak de batterij in totaal één keer helemaal is leeggegaan.</p>
     </Explain>
   </header>
@@ -151,6 +165,9 @@
     {/each}
   </section>
   <p class="legend-note muted"><span class="up">↓ geladen</span> · <span class="down">↑ ontladen</span></p>
+  {#if chargingFromGridNow > 0}
+    <p class="warn-note rise"><Icon icon={TriangleAlert} size={16} /><span>De batterijen laden nu met {power(batNow)}, terwijl er {power(gridNow)} van het net komt: ongeveer <b>{power(chargingFromGridNow)} van het laden komt nu uit het net</b>. Zie "Waar kwam de laadstroom vandaan?" hieronder.</span></p>
+  {/if}
 
   {#if t}
     <section class="tiles">
@@ -164,6 +181,38 @@
   <div class="card rise picker" style="--i:7">
     <PeriodPicker bind:period bind:date periods={['dag']} min={app.firstDate} />
   </div>
+
+  <section class="card rise" style="--i:8">
+    <div class="card-head">
+      <h2 class="card-title"><span class="ico" style="--accent: var(--g-solar)"><Icon icon={Sun} size={18} /></span>Waar kwam de laadstroom vandaan?</h2>
+      <Explain>
+        <p>Laadt de batterij terwijl er per saldo stroom <b>van het net</b> komt, dan is dat deel van het laden eigenlijk netstroom. Laadt hij terwijl er <b>teruggeleverd</b> wordt, dan is het zonnestroom die anders het net op was gegaan.</p>
+        <p>De Marstek-app laat hetzelfde zien bij <b>Opgeladen</b> ("Net" en "Zonne-energie").</p>
+      </Explain>
+    </div>
+    {#if src && srcTotal > 0.005}
+      <SegBar
+        label="Herkomst laadstroom"
+        format={(v) => kwh(v, 2)}
+        parts={[
+          { label: 'Zon', value: src.fromSolar, color: '--c-solar' },
+          { label: 'Net', value: src.fromGrid, color: '--c-grid' },
+        ]}
+      />
+      {#if gridWarn}
+        <div class="warn-note">
+          <Icon icon={TriangleAlert} size={16} />
+          <div>
+            <p><b>{n0(gridShare * 100)}% van het laden kwam uit het net.</b> In de modus <i>Zelfconsumptie</i> zou dat bijna nul moeten zijn.</p>
+            <p>Waarschijnlijke oorzaak: de Marstek-meter (CT003) meet anders dan de slimme meter. Op 1 december zag de CT003 op fase B 589 W, terwijl de slimme meter 1488 W mat. Dan denkt de batterij dat er stroom wordt teruggeleverd en gaat hij laden, terwijl het huis juist stroom van het net haalt.</p>
+            <p>Oplossing: in de Marstek-app bij de CT003 → <b>Meterselectie</b> kijken of de HomeWizard P1-meter gekozen kan worden; anders de drie klemmen van de CT003 controleren (alle drie om de hoofdkabels direct na de meter, pijl richting het huis, fase A/B/C goed gekoppeld).</p>
+          </div>
+        </div>
+      {/if}
+    {:else}
+      <div class="empty small">Op deze dag hebben de batterijen niet geladen.</div>
+    {/if}
+  </section>
 
   <section class="card rise" style="--i:8">
     <div class="card-head">
@@ -363,6 +412,32 @@
   }
   .down {
     color: var(--g-house);
+  }
+  .warn-note {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    margin: 0;
+    padding: 12px 14px;
+    border-radius: 14px;
+    font-size: 14px;
+    line-height: 1.45;
+    background: color-mix(in srgb, var(--s-warn) 10%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--s-warn) 30%, transparent);
+  }
+  .warn-note > :global(svg) {
+    flex: none;
+    margin-top: 2px;
+    color: var(--s-warn);
+  }
+  .warn-note p {
+    margin: 0 0 6px;
+  }
+  .warn-note p:last-child {
+    margin: 0;
+  }
+  .card > .warn-note {
+    margin-top: 14px;
   }
   .legend-note {
     font-size: 13px;

@@ -23,6 +23,34 @@ export function batterySeries(day: DayData): (number | null)[] {
   return b1.map((v, i) => (v == null && b2[i] == null ? null : (v ?? 0) + (b2[i] ?? 0)));
 }
 
+/**
+ * Waar kwam de laadstroom van de batterijen vandaan? Per meetpunt: zolang er tegelijk stroom van het net
+ * komt (netto afname), is dat deel van het laden uit het net; de rest kwam van de zon.
+ * Zo rekent de Marstek-app het ook ("Net" en "Zonne-energie" bij Opgeladen).
+ */
+export function batteryChargeSources(day: DayData): { fromSolar: number; fromGrid: number; hourlyGrid: number[] } {
+  const g = day.ch.grid_w ?? [];
+  const b1 = day.ch.bat1_w ?? [];
+  const b2 = day.ch.bat2_w ?? [];
+  const k = day.step / 3600 / 1000;
+  const perHour = Math.round(3600 / day.step);
+  let fromSolar = 0;
+  let fromGrid = 0;
+  const hourlyGrid = new Array(24).fill(0);
+  const n = Math.max(b1.length, b2.length);
+  for (let i = 0; i < n; i++) {
+    const chg = Math.max(0, b1[i] ?? 0) + Math.max(0, b2[i] ?? 0);
+    if (chg <= 0) continue;
+    const imp = Math.max(0, g[i] ?? 0);
+    const viaGrid = Math.min(chg, imp);
+    fromGrid += viaGrid * k;
+    fromSolar += (chg - viaGrid) * k;
+    const h = Math.min(23, Math.floor(i / perHour));
+    hourlyGrid[h] += viaGrid * k;
+  }
+  return { fromSolar, fromGrid, hourlyGrid };
+}
+
 export function consumptionKwh(t: Pick<DayTotals, 'importKwh' | 'exportKwh' | 'solarKwh' | 'batChargeKwh' | 'batDischargeKwh'>): number {
   return Math.max(0, t.importKwh - t.exportKwh + t.solarKwh + t.batDischargeKwh - t.batChargeKwh);
 }

@@ -29,10 +29,12 @@ struct Task {
 
 // P1, SMA en batterijen in één keer: één momentopname waarin alles bij elkaar past.
 // Het net (P1) als laatste, zo dicht mogelijk op de batterijen die op het net reageren.
+static bool freshLocal = false;  // er is net een verse momentopname: goed moment om te uploaden
 static void pollLocal() {
   pollBatteries();
   pollSma();
   pollP1();
+  freshLocal = true;
 }
 
 static Task tasks[] = {
@@ -301,8 +303,12 @@ void loop() {
   }
 
   // Uploads
-  if (now - lastLiveUpload >= IV_LIVE_UPLOAD || portalWantsUpload()) {
+  // Live-upload direct ná een verse meting (dan is wat de site toont zo nieuw mogelijk);
+  // lukt het meten niet, dan toch uiterlijk 15 s later uploaden.
+  bool due = now - lastLiveUpload >= IV_LIVE_UPLOAD;
+  if ((due && freshLocal) || now - lastLiveUpload >= IV_LIVE_UPLOAD + 15000 || portalWantsUpload()) {
     lastLiveUpload = now;
+    freshLocal = false;
     String err;
     unsigned long t0 = millis();
     bool ok = ghPublishLive(err);
